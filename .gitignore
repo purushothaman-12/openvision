@@ -1,0 +1,28 @@
+node_modules/
+.DS_Store
+
+# Everything VISION learns about you stays on your machine
+memory/*
+!memory/profile.example.md
+
+# Generated at runtime
+.tts/
+sites/
+workspace/
+
+# Built on first run
+control/control
+control/control.exe
+tts/speak
+tts/venv/
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+build/
+DerivedData/
+
+# Keys
+*.p8
+.env
+.outbox/

@@ -1,0 +1,99 @@
+name: check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: JavaScript syntax
+        shell: pwsh
+        run: Get-ChildItem *.js, public\*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+
+      - name: PowerShell scripts parse
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            foreach ($e in $errs) { Write-Host "$($_.Name):$($e.Extent.StartLineNumber) $($e.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+
+      - name: Build the control helper (the same way server.js does)
+        shell: powershell
+        run: |
+          $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          & "$fw\csc.exe" /nologo /optimize+ /codepage:65001 /target:exe /out:control\control.exe `
+            /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll `
+            "/r:$fw\WPF\UIAutomationClient.dll" "/r:$fw\WPF\UIAutomationTypes.dll" "/r:$fw\WPF\WindowsBase.dll" `
+            control\control.cs
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Control helper runs
+        shell: powershell
+        run: |
+          .\control\control.exe perm
+          .\control\control.exe pos
+          if ($LASTEXITCODE) { exit 1 }
+          Add-Type -AssemblyName System.Drawing
+          $b = New-Object System.Drawing.Bitmap 64, 48
+          $b.Save("$PWD\test.png"); $b.Dispose()
+          .\control\control.exe image "$PWD\test.png" "$PWD\test.jpg"
+          if (-not (Test-Path test.jpg)) { exit 1 }
+
+      - name: Python bridges compile
+        shell: pwsh
+        run: python -m py_compile term\pty_bridge_win.py term\pty_bridge.py tts\kokoro_server.py
+
+      - name: windows.js helpers
+        shell: pwsh
+        run: |
+          node --input-type=module -e "
+            import * as w from './windows.js';
+            const r = await w.ps('2 + 2');
+            if (r.stdout.trim() !== '4') throw new Error('ps() returned ' + JSON.stringify(r));
+            const e = await w.ps('throw \"nope\"');
+            if (e.code === 0 || !e.stderr.includes('nope')) throw new Error('errors not reported: ' + JSON.stringify(e));
+            if (w.winCombo('cmd+shift+t') !== 'ctrl+shift+t' || w.winCombo('cmd+[') !== 'alt+left') throw new Error('winCombo');
+            if (!(await w.setClipboard('vision ✓'))) throw new Error('setClipboard');
+            console.log('ok');
+          "
+
+      - name: Server starts
+        shell: pwsh
+        run: |
+          npm ci
+          $env:VISION_PHONE = '0'
+          $p = Start-Process node -ArgumentList 'server.js' -PassThru -RedirectStandardOutput server.log -RedirectStandardError server.err
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep 1
+            try { $ok = (Invoke-WebRequest http://127.0.0.1:7777/ -UseBasicParsing -TimeoutSec 2).Content -match '<title>VISION</title>' } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          Get-Content server.log, server.err
+          if (-not $ok) { exit 1 }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: JavaScript syntax
+        run: for f in *.js public/*.js; do node --check "$f"; done
+      - name: Swift helpers compile
+        run: |
+          swiftc -O control/control.swift -o control/control
+          swiftc -O tts/speak.swift -o tts/speak
